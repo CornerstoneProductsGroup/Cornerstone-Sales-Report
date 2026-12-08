@@ -38,6 +38,21 @@ class HolidayCompareTests(unittest.TestCase):
         })
         self.assertEqual(len(sales), 4)
 
+    def test_weekend_holiday_uses_prior_weekday_report_week(self):
+        sales = pd.DataFrame(
+            [
+                ["2026-06-22", "2026-06-26", "2026-06-26", 10.0],
+                ["2026-06-29", "2026-07-03", "2026-07-03", 25.0],
+                ["2026-07-06", "2026-07-10", "2026-07-10", 99.0],
+            ],
+            columns=["StartDate", "EndDate", "WeekEnd", "Sales"],
+        )
+
+        selected = filter_by_holiday_years(sales, ["2026"], "Independence Day")
+
+        self.assertEqual(selected["Sales"].tolist(), [25.0])
+        self.assertEqual(selected["HolidayDate"].iloc[0], pd.Timestamp("2026-07-04"))
+
     def test_week_end_only_data_uses_the_week_ending_on_or_after_holiday(self):
         sales = pd.DataFrame(
             {

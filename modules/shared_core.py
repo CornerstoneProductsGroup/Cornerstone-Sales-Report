@@ -848,7 +848,10 @@ def holiday_date(holiday: str, year: int) -> date:
 
 
 def filter_by_holiday_years(df: pd.DataFrame, years: List[str], holiday: str) -> pd.DataFrame:
-    """Select each year’s sales week containing the specified holiday."""
+    """Select each year's sales week for a holiday.
+
+    Weekend holidays use the latest report week ending before the holiday.
+    """
     if holiday not in US_HOLIDAYS:
         raise ValueError(f"Unsupported holiday: {holiday}")
     if df.empty or not years or "WeekEnd" not in df.columns:
@@ -872,7 +875,11 @@ def filter_by_holiday_years(df: pd.DataFrame, years: List[str], holiday: str) ->
     for year_label in years:
         year = int(year_label)
         day = pd.Timestamp(holiday_date(holiday, year))
-        mask = week_start.le(day) & week_finish.ge(day)
+        if day.weekday() >= 5:
+            prior_finishes = week_finish[week_finish.lt(day) & week_finish.ge(day - pd.Timedelta(days=7))]
+            mask = week_finish.eq(prior_finishes.max()) if not prior_finishes.empty else pd.Series(False, index=df.index)
+        else:
+            mask = week_start.le(day) & week_finish.ge(day)
         if mask.any():
             part = df.loc[mask].copy()
             part["HolidayYear"] = str(year)

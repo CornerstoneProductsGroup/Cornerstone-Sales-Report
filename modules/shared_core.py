@@ -775,6 +775,118 @@ def available_year_labels(df: pd.DataFrame) -> List[str]:
     vals = sorted(pd.Series(w.dropna().dt.year.astype(int).astype(str)).unique().tolist())
     return vals
 
+
+US_HOLIDAYS = (
+    "New Year's Day",
+    "Martin Luther King Jr. Day",
+    "Presidents' Day",
+    "Easter Sunday",
+    "Good Friday",
+    "Memorial Day",
+    "Juneteenth",
+    "Independence Day",
+    "Labor Day",
+    "Indigenous Peoples' Day / Columbus Day",
+    "Veterans Day",
+    "Thanksgiving",
+    "Christmas Day",
+)
+
+
+def _nth_weekday(year: int, month: int, weekday: int, occurrence: int) -> date:
+    first = date(year, month, 1)
+    offset = (weekday - first.weekday()) % 7
+    return first + timedelta(days=offset + 7 * (occurrence - 1))
+
+
+def _last_weekday(year: int, month: int, weekday: int) -> date:
+    last = date(year, month + 1, 1) - timedelta(days=1)
+    return last - timedelta(days=(last.weekday() - weekday) % 7)
+
+
+def holiday_date(holiday: str, year: int) -> date:
+    """Return the US calendar date for a supported holiday and year."""
+    year = int(year)
+    if holiday == "New Year's Day":
+        return date(year, 1, 1)
+    if holiday == "Martin Luther King Jr. Day":
+        return _nth_weekday(year, 1, 0, 3)
+    if holiday == "Presidents' Day":
+        return _nth_weekday(year, 2, 0, 3)
+    if holiday in ("Easter Sunday", "Good Friday"):
+        # Gregorian Easter date (Anonymous Gregorian algorithm).
+        a = year % 19
+        b, c = divmod(year, 100)
+        d, e = divmod(b, 4)
+        f = (b + 8) // 25
+        g = (b - f + 1) // 3
+        h = (19 * a + b - d - g + 15) % 30
+        i, k = divmod(c, 4)
+        l = (32 + 2 * e + 2 * i - h - k) % 7
+        m = (a + 11 * h + 22 * l) // 451
+        month = (h + l - 7 * m + 114) // 31
+        day = (h + l - 7 * m + 114) % 31 + 1
+        easter = date(year, month, day)
+        return easter if holiday == "Easter Sunday" else easter - timedelta(days=2)
+    if holiday == "Memorial Day":
+        return _last_weekday(year, 5, 0)
+    if holiday == "Juneteenth":
+        return date(year, 6, 19)
+    if holiday == "Independence Day":
+        return date(year, 7, 4)
+    if holiday == "Labor Day":
+        return _nth_weekday(year, 9, 0, 1)
+    if holiday == "Indigenous Peoples' Day / Columbus Day":
+        return _nth_weekday(year, 10, 0, 2)
+    if holiday == "Veterans Day":
+        return date(year, 11, 11)
+    if holiday == "Thanksgiving":
+        return _nth_weekday(year, 11, 3, 4)
+    if holiday == "Christmas Day":
+        return date(year, 12, 25)
+    raise ValueError(f"Unsupported holiday: {holiday}")
+
+
+def filter_by_holiday_years(df: pd.DataFrame, years: List[str], holiday: str) -> pd.DataFrame:
+    """Select each year’s sales week containing the specified holiday."""
+    if holiday not in US_HOLIDAYS:
+        raise ValueError(f"Unsupported holiday: {holiday}")
+    if df.empty or not years or "WeekEnd" not in df.columns:
+        return df.iloc[0:0].copy()
+
+    week_end = pd.to_datetime(df["WeekEnd"], errors="coerce")
+    week_start = (
+        pd.to_datetime(df["StartDate"], errors="coerce")
+        if "StartDate" in df.columns
+        else week_end - pd.Timedelta(days=6)
+    )
+    week_finish = (
+        pd.to_datetime(df["EndDate"], errors="coerce")
+        if "EndDate" in df.columns
+        else week_end
+    )
+    week_start = week_start.fillna(week_end - pd.Timedelta(days=6))
+    week_finish = week_finish.fillna(week_end)
+
+    matched = []
+    for year_label in years:
+        year = int(year_label)
+        day = pd.Timestamp(holiday_date(holiday, year))
+        mask = week_start.le(day) & week_finish.ge(day)
+        if mask.any():
+            part = df.loc[mask].copy()
+            part["HolidayYear"] = str(year)
+            part["HolidayDate"] = day
+            matched.append(part)
+
+    if not matched:
+        result = df.iloc[0:0].copy()
+        result["HolidayYear"] = pd.Series(dtype=str)
+        result["HolidayDate"] = pd.Series(dtype="datetime64[ns]")
+        return result
+    return pd.concat(matched, ignore_index=True)
+
+
 def available_quarter_labels(df: pd.DataFrame) -> List[str]:
     w = pd.to_datetime(df.get("WeekEnd"), errors="coerce")
     w = w.dropna()
@@ -789,14 +901,19 @@ def available_quarter_labels(df: pd.DataFrame) -> List[str]:
 
 def filter_by_period_labels(df: pd.DataFrame, labels: List[str], granularity: str) -> pd.DataFrame:
     out = df.copy()
-    w = pd.to_datetime(out["WeekEnd"], errors="coerce")
     if not labels:
         return out.iloc[0:0].copy()
+    if granularity == "Holiday":
+        if "HolidayYear" not in out.columns:
+            return out.iloc[0:0].copy()
+        keys = out["HolidayYear"].astype(str)
+    else:
+        w = pd.to_datetime(out["WeekEnd"], errors="coerce")
     if granularity == "Month":
         keys = w.dt.to_period("M").astype(str)
     elif granularity == "Quarter":
         keys = "Q" + w.dt.quarter.astype("Int64").astype(str) + " " + w.dt.year.astype("Int64").astype(str)
-    else:
+    elif granularity != "Holiday":
         keys = w.dt.year.astype("Int64").astype(str)
     return out[keys.isin(labels)].copy()
 

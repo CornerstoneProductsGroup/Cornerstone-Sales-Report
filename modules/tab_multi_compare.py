@@ -25,6 +25,8 @@ from .shared_core import (
     available_quarter_labels,
     available_year_labels,
     filter_by_period_labels,
+    filter_by_holiday_years,
+    US_HOLIDAYS,
     kpi_card,
 )
 
@@ -765,6 +767,33 @@ def _find_date_column(df: pd.DataFrame) -> str | None:
         if c in df.columns:
             return c
     return None
+
+
+def _render_holiday_week_note(df: pd.DataFrame, years: list[str], holiday: str):
+    matched_years = set(df["HolidayYear"].astype(str)) if "HolidayYear" in df.columns else set()
+    missing_years = [year for year in years if year not in matched_years]
+    if missing_years:
+        st.warning(
+            f"No sales week containing {holiday} was found for: {', '.join(missing_years)}."
+        )
+
+    week_ranges = []
+    for year in years:
+        part = df[df["HolidayYear"].astype(str) == year] if "HolidayYear" in df.columns else df.iloc[0:0]
+        if part.empty:
+            continue
+        start = pd.to_datetime(part["StartDate"], errors="coerce").min() if "StartDate" in part.columns else pd.NaT
+        end = pd.to_datetime(part["EndDate"], errors="coerce").max() if "EndDate" in part.columns else pd.NaT
+        if pd.isna(start):
+            start = pd.to_datetime(part["WeekEnd"], errors="coerce").min() - pd.Timedelta(days=6)
+        if pd.isna(end):
+            end = pd.to_datetime(part["WeekEnd"], errors="coerce").max()
+        holiday_day = pd.to_datetime(part["HolidayDate"], errors="coerce").iloc[0]
+        week_ranges.append(
+            f"{year}: {holiday_day:%Y-%m-%d} ({start:%Y-%m-%d} to {end:%Y-%m-%d})"
+        )
+    if week_ranges:
+        st.caption(f"{holiday} date and matched sales week — " + "; ".join(week_ranges))
 
 
 def _prepare_visual_base(df_scope: pd.DataFrame, labels: list[str], granularity: str) -> pd.DataFrame:
@@ -2067,7 +2096,7 @@ def build_visual_analytics_pdf_bytes(
 
 def render_visual_only(ctx: dict):
     st.subheader("Multi Month / Year Compare • Visual Analytics")
-    st.caption("Chart-first view for selected years or months.")
+    st.caption("Chart-first view for selected years, months, or holiday weeks.")
 
     df_scope = ctx["df_scope"].copy()
     df_hist_all = ctx.get("df_hist_for_new", pd.DataFrame()).copy()
@@ -2081,7 +2110,7 @@ def render_visual_only(ctx: dict):
     with c1:
         granularity = st.selectbox(
             "Analyze By",
-            ["Year", "Quarter", "Month"],
+            ["Year", "Quarter", "Month", "Holiday"],
             index=0,
             key="multi_compare_visual_granularity",
         )
@@ -2091,12 +2120,16 @@ def render_visual_only(ctx: dict):
     elif granularity == "Quarter":
         options = available_quarter_labels(df_scope)
     else:
-        options = available_month_labels(df_scope)
+        options = available_year_labels(df_scope) if granularity == "Holiday" else available_month_labels(df_scope)
     default_sel = options[-4:] if len(options) >= 4 else options
+
+    holiday = None
+    if granularity == "Holiday":
+        holiday = st.selectbox("Holiday", US_HOLIDAYS, key="multi_compare_visual_holiday")
 
     with c2:
         labels = st.multiselect(
-            f"Select {granularity}s",
+            "Select years" if granularity == "Holiday" else f"Select {granularity}s",
             options=options,
             default=default_sel,
             key="multi_compare_visual_labels",
@@ -2111,11 +2144,16 @@ def render_visual_only(ctx: dict):
         )
 
     if not labels:
-        st.info(f"Select one or more {granularity.lower()}s to continue.")
+        selection_name = "years" if granularity == "Holiday" else f"{granularity.lower()}s"
+        st.info(f"Select one or more {selection_name} to continue.")
         return
 
     ordered_labels = [x for x in options if x in labels]
-    df_vis = _prepare_visual_base(df_scope, ordered_labels, granularity)
+    df_for_visuals = df_scope
+    if granularity == "Holiday":
+        df_for_visuals = filter_by_holiday_years(df_scope, ordered_labels, holiday)
+        _render_holiday_week_note(df_for_visuals, ordered_labels, holiday)
+    df_vis = _prepare_visual_base(df_for_visuals, ordered_labels, granularity)
 
     if df_vis.empty:
         st.info("No data available for the selected visual periods.")
@@ -2157,7 +2195,7 @@ def render(ctx: dict):
     df_scope = ctx["df_scope"].copy()
 
     st.subheader("Multi Month / Year Compare")
-    st.caption("Analyze multiple months or years together in one view.")
+    st.caption("Analyze multiple months, years, or holiday weeks together in one view.")
 
     if df_scope.empty:
         st.info("No data available with the current filters.")
@@ -2168,7 +2206,7 @@ def render(ctx: dict):
     with c1:
         granularity = st.selectbox(
             "Analyze By",
-            ["Year", "Quarter", "Month"],
+            ["Year", "Quarter", "Month", "Holiday"],
             index=0,
             key="multi_compare_granularity_single",
         )
@@ -2177,13 +2215,18 @@ def render(ctx: dict):
         options = available_year_labels(df_scope)
     elif granularity == "Quarter":
         options = available_quarter_labels(df_scope)
+    elif granularity == "Holiday":
+        options = available_year_labels(df_scope)
     else:
         options = available_month_labels(df_scope)
     default_sel = options[-4:] if len(options) >= 4 else options
 
+    holiday = None
     with c2:
+        if granularity == "Holiday":
+            holiday = st.selectbox("Holiday", US_HOLIDAYS, key="multi_compare_holiday_single")
         labels = st.multiselect(
-            f"Select {granularity}s",
+            "Select years" if granularity == "Holiday" else f"Select {granularity}s",
             options=options,
             default=default_sel,
             key="multi_compare_labels_single",
@@ -2214,16 +2257,26 @@ def render(ctx: dict):
         )
 
     if not labels:
-        st.info(f"Select one or more {granularity.lower()}s to continue.")
+        selection_name = "years" if granularity == "Holiday" else f"{granularity.lower()}s"
+        st.info(f"Select one or more {selection_name} to continue.")
         return
 
     ordered_labels = [x for x in options if x in labels]
 
-    _render_base_metric_cards(df_scope, ordered_labels, granularity)
-    _render_top2_peak_cards(df_scope, ordered_labels, granularity)
-    _render_top2_growth_cards(df_scope, ordered_labels, granularity)
-    _render_multi_period_matrix(df_scope, ordered_labels, granularity, row_dim, metric, sort_by)
-    _render_yoy_growth_table(df_scope, ordered_labels, granularity, row_dim, metric)
-    _render_share_of_total_table(df_scope, ordered_labels, granularity, row_dim, metric)
-    _render_multi_year_seasonality(df_scope, ordered_labels, granularity, metric)
-    _render_performance_score(df_scope, ordered_labels, granularity, row_dim, metric)
+    df_for_compare = df_scope
+    if granularity == "Holiday":
+        df_for_compare = filter_by_holiday_years(df_scope, ordered_labels, holiday)
+        _render_holiday_week_note(df_for_compare, ordered_labels, holiday)
+        if df_for_compare.empty:
+            st.info("No sales weeks were found for the selected holiday and years.")
+            return
+
+    _render_base_metric_cards(df_for_compare, ordered_labels, granularity)
+    _render_top2_peak_cards(df_for_compare, ordered_labels, granularity)
+    _render_top2_growth_cards(df_for_compare, ordered_labels, granularity)
+    _render_multi_period_matrix(df_for_compare, ordered_labels, granularity, row_dim, metric, sort_by)
+    _render_yoy_growth_table(df_for_compare, ordered_labels, granularity, row_dim, metric)
+    _render_share_of_total_table(df_for_compare, ordered_labels, granularity, row_dim, metric)
+    if granularity != "Holiday":
+        _render_multi_year_seasonality(df_for_compare, ordered_labels, granularity, metric)
+    _render_performance_score(df_for_compare, ordered_labels, granularity, row_dim, metric)
